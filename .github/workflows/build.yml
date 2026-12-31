@@ -51,7 +51,7 @@ jobs:
           test -n "$dylib"
           cp "$dylib" ../artifact/Ryujinx.Library.dylib
           file ../artifact/Ryujinx.Library.dylib
-          lipo -verify_arch arm64 ../artifact/Ryujinx.Library.dylib
+          lipo ../artifact/Ryujinx.Library.dylib -verify_arch arm64
           otool -D ../artifact/Ryujinx.Library.dylib
           shasum -a 256 ../artifact/Ryujinx.Library.dylib > ../artifact/SHA256.txt
       - uses: actions/upload-artifact@v4
