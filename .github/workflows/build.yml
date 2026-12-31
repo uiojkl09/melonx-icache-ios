@@ -23,6 +23,8 @@ jobs:
           tar -xzf upstream/libhac-23e402e.tar.gz
           git apply --check --directory=mel instruction-cache.patch
           git apply --directory=mel instruction-cache.patch
+          git apply --check --directory=mel sync-wait.patch
+          git apply --directory=mel sync-wait.patch
       - name: Rebuild missing LibHac dependency
         shell: bash
         run: |

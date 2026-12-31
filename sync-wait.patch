@@ -1,0 +1,107 @@
+diff --git a/src/Ryujinx.HLE/HOS/Kernel/Threading/KAddressArbiter.cs b/src/Ryujinx.HLE/HOS/Kernel/Threading/KAddressArbiter.cs
+--- a/src/Ryujinx.HLE/HOS/Kernel/Threading/KAddressArbiter.cs
++++ b/src/Ryujinx.HLE/HOS/Kernel/Threading/KAddressArbiter.cs
+@@ -1,3 +1,4 @@
++using Ryujinx.Common.Logging;
+ using Ryujinx.HLE.HOS.Kernel.Common;
+ using Ryujinx.HLE.HOS.Kernel.Process;
+ using Ryujinx.Horizon.Common;
+@@ -16,6 +17,68 @@
+         private readonly Dictionary<ulong, List<KThread>> _condVarThreads;
+         private readonly Dictionary<ulong, List<KThread>> _arbiterThreads;
+         private readonly ByDynamicPriority _byDynamicPriority;
++        private Timer _mainMutexTimer;
++        private KThread _mainMutexWaiter;
++        private int _mainMutexOwnerHandle;
++        private long _mainMutexStart;
++
++        private void ObserveMainMutexWait(KThread waiter, int ownerHandle)
++        {
++            if (waiter.HostThread.Name != "<MainThread>")
++            {
++                return;
++            }
++            _mainMutexWaiter = waiter;
++            _mainMutexOwnerHandle = ownerHandle;
++            _mainMutexStart = Environment.TickCount64;
++            _mainMutexTimer ??= new Timer(DumpMainMutexWait, null, Timeout.Infinite, Timeout.Infinite);
++            _mainMutexTimer.Change(2000, 4000);
++        }
++
++        private void DumpMainMutexWait(object state)
++        {
++            string message = null;
++            if (!Monitor.TryEnter(_context.CriticalSection.Lock))
++            {
++                return;
++            }
++            try
++            {
++                KThread waiter = _mainMutexWaiter;
++                if (waiter == null || waiter.MutexOwner == null || Environment.TickCount64 - _mainMutexStart < 1900)
++                {
++                    return;
++                }
++                ulong address = waiter.MutexAddress;
++                var memory = waiter.Owner.CpuMemory;
++                string word = memory.IsRangeMapped(address, 4) ? $"0x{memory.Read<int>(address):x8}" : "unmapped";
++                var parts = new List<string>();
++                var visited = new HashSet<KThread>();
++                for (KThread thread = waiter; thread != null && parts.Count < 16; thread = thread.MutexOwner)
++                {
++                    if (!visited.Add(thread))
++                    {
++                        parts.Add("CYCLE");
++                        break;
++                    }
++                    parts.Add($"{thread.HostThread.Name} uid={thread.ThreadUid} sched={thread.SchedFlags} core={thread.CurrentCore} addr=0x{thread.MutexAddress:x} arb={thread.WaitingInArbitration} event={thread.SchedulerWaitEvent.IsSet}");
++                }
++                message = $"[Smash mutex diagnostic] wait={Environment.TickCount64 - _mainMutexStart}ms address=0x{address:x} word={word} originalOwner=0x{_mainMutexOwnerHandle:x} chain={string.Join(" -> ", parts)}";
++            }
++            catch (Exception e)
++            {
++                message = $"[Smash mutex diagnostic] unable to inspect: {e.GetType().Name}";
++            }
++            finally
++            {
++                Monitor.Exit(_context.CriticalSection.Lock);
++            }
++            if (message != null)
++            {
++                Logger.Warning?.Print(LogClass.KernelSvc, message);
++            }
++        }
++
+ 
+         public KAddressArbiter(KernelContext context)
+         {
+@@ -71,12 +134,19 @@
+             currentThread.ThreadHandleForUserMutex = requesterHandle;
+ 
+             mutexOwner.AddMutexWaiter(currentThread);
++            ObserveMainMutexWait(currentThread, ownerHandle);
+ 
+             currentThread.Reschedule(ThreadSchedState.Paused);
+ 
+             _context.CriticalSection.Leave();
+             _context.CriticalSection.Enter();
+ 
++            if (_mainMutexWaiter == currentThread)
++            {
++                _mainMutexWaiter = null;
++                _mainMutexTimer?.Dispose();
++                _mainMutexTimer = null;
++            }
+             currentThread.MutexOwner?.RemoveMutexWaiter(currentThread);
+ 
+             _context.CriticalSection.Leave();
+@@ -240,6 +310,9 @@
+                 // Invalid address.
+                 requester.SignaledObj = null;
+                 requester.ObjSyncResult = KernelResult.InvalidMemState;
++                // WakeThreads removes the waiter even on failure. Resume with the error.
++                requester.ReleaseAndResume();
++                Logger.Warning?.Print(LogClass.KernelSvc, $"[Smash mutex diagnostic] resumed failed condition waiter uid={requester.ThreadUid} address=0x{address:x}");
+ 
+                 return;
+             }
