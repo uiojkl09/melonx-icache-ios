@@ -1,0 +1,2 @@
+c80c4db1faaab8765889c789ab6ce91acdce545d1c1b63186d5e5ddf546d4420  upstream/libhac-23e402e.tar.gz
+065125a36ffa6b57d1b36ab3fe1aff16deb301c26c14129b3a67a461c821e164  upstream/melonx-1370051.tar.gz

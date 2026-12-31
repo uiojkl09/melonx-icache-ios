@@ -18,12 +18,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git clone --depth 1 --branch 2.7 https://starforgejo.dev/projects/MeloNX.git mel
-          test "$(git -C mel rev-parse HEAD)" = 13700519f3abc4e6d7ed8a065b118b2cc59bcd67
-          git clone https://starforgejo.dev/archive/LibHac_Ryubing.git libhac
-          git -C libhac checkout --detach 23e402ebb6dedc517e34a98a033078dc0f6fd478
-          git -C mel apply --check "$PWD/instruction-cache.patch"
-          git -C mel apply "$PWD/instruction-cache.patch"
+          shasum -a 256 -c upstream/SHA256.txt
+          tar -xzf upstream/melonx-1370051.tar.gz
+          tar -xzf upstream/libhac-23e402e.tar.gz
+          git apply --check --directory=mel instruction-cache.patch
+          git apply --directory=mel instruction-cache.patch
       - name: Rebuild missing LibHac dependency
         shell: bash
         run: |
