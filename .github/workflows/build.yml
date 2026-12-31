@@ -54,6 +54,22 @@ jobs:
           lipo ../artifact/Ryujinx.Library.dylib -verify_arch arm64
           otool -D ../artifact/Ryujinx.Library.dylib
           shasum -a 256 ../artifact/Ryujinx.Library.dylib > ../artifact/SHA256.txt
+      - name: Generate symbol lookup for frozen game thread
+        shell: bash
+        working-directory: mel
+        run: |
+          set -euo pipefail
+          dylib=../artifact/Ryujinx.Library.dylib
+          xcrun dwarfdump --uuid "$dylib" | tee ../artifact/symbol-lookup.txt
+          find src/Ryujinx.Library/bin/Release src/Ryujinx.Library/obj/Release -path '*/Contents/Resources/DWARF/*' -type f -print | tee ../artifact/debug-files.txt
+          dsym=$(find src/Ryujinx.Library/bin/Release src/Ryujinx.Library/obj/Release -path '*/Contents/Resources/DWARF/*' -type f -print -quit)
+          if test -n "$dsym"; then
+            xcrun dwarfdump --uuid "$dsym" | tee -a ../artifact/symbol-lookup.txt
+            xcrun atos -o "$dsym" -arch arm64 -l 0x0 0x949e20 0x946ea0 0x9cc980 0x9d884c 0x9557c0 0x13bd718 0x5f56e4 0xae7840 0x5758fc 0xae597c 0x947240 0x9d0498 0x9d883c 0x13bf478 0x485090 0x94e558 | tee -a ../artifact/symbol-lookup.txt
+            xcrun nm -an "$dsym" > ../artifact/native-symbols.txt || true
+          else
+            echo 'No separate dSYM was produced' | tee -a ../artifact/symbol-lookup.txt
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: mel-icache-ios-arm64
