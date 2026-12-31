@@ -1,0 +1,63 @@
+name: Build MeloNX 2.7 iOS instruction cache fix
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - name: Fetch exact source revisions
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch 2.7 https://starforgejo.dev/projects/MeloNX.git mel
+          test "$(git -C mel rev-parse HEAD)" = 13700519f3abc4e6d7ed8a065b118b2cc59bcd67
+          git clone https://starforgejo.dev/archive/LibHac_Ryubing.git libhac
+          git -C libhac checkout --detach 23e402ebb6dedc517e34a98a033078dc0f6fd478
+          git -C mel apply --check "$PWD/instruction-cache.patch"
+          git -C mel apply "$PWD/instruction-cache.patch"
+      - name: Rebuild missing LibHac dependency
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$PWD/local-nuget"
+          dotnet pack libhac/src/LibHac/LibHac.csproj -c Release -p:PackageVersion=0.21.0-alpha.129 -p:Version=0.21.0-alpha.129 -p:IncludeSymbols=false -o "$PWD/local-nuget"
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('mel/nuget.config')
+          old = 'https://starforgejo.dev/api/packages/Ryulynx/nuget/index.json'
+          s = p.read_text()
+          assert s.count(old) == 1
+          p.write_text(s.replace(old, str(Path('local-nuget').resolve())))
+          PY
+      - name: Build native iOS library
+        shell: bash
+        working-directory: mel
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          dotnet --info
+          dotnet publish -c Release -r ios-arm64 -p:ExtraDefineConstants=DISABLE_UPDATER src/Ryujinx.Library --self-contained true
+          mkdir -p ../artifact
+          dylib=$(find src/Ryujinx.Library/bin/Release -path '*/publish/Ryujinx.Library.dylib' -type f -print -quit)
+          test -n "$dylib"
+          cp "$dylib" ../artifact/Ryujinx.Library.dylib
+          file ../artifact/Ryujinx.Library.dylib
+          lipo -verify_arch arm64 ../artifact/Ryujinx.Library.dylib
+          otool -D ../artifact/Ryujinx.Library.dylib
+          shasum -a 256 ../artifact/Ryujinx.Library.dylib > ../artifact/SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mel-icache-ios-arm64
+          path: artifact/
+          if-no-files-found: error
+          retention-days: 1

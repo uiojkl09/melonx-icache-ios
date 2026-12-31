@@ -1,0 +1,2 @@
+# MeloNX 2.7 instruction-cache fix
+Reproducible iOS ARM64 NativeAOT library build for the open-source MeloNX emulator, based on upstream commit 13700519f3abc4e6d7ed8a065b118b2cc59bcd67. The patch implements guest IC IVAU invalidation for LightningJit. Run the manual GitHub Actions workflow on a standard public macOS runner. It produces only the patched native library and checksum. No proprietary games, firmware, keys, saves, IPA, or signing credentials are included. The upstream MIT license is retained.

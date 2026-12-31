@@ -1,0 +1,100 @@
+diff --git a/src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/Compiler.cs b/src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/Compiler.cs
+index ac389f4..6442e01 100644
+--- a/src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/Compiler.cs
++++ b/src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/Compiler.cs
+@@ -362,7 +362,14 @@ namespace Ryujinx.Cpu.LightningJit.Arm64.Target.Arm64
+                     }
+                     else if (instInfo.Name == InstName.Sys)
+                     {
+-                        InstEmitMemory.RewriteSysInstruction(memoryManager.AddressSpaceBits, memoryManager.Type, writer, regAlloc, encoding);
++                        if (InstEmitSystem.IsInstructionCacheInvalidate(encoding))
++                        {
++                            InstEmitSystem.RewriteInstructionCacheInvalidate(writer, regAlloc, encoding, rsr.GetReservedStackOffset());
++                        }
++                        else
++                        {
++                            InstEmitMemory.RewriteSysInstruction(memoryManager.AddressSpaceBits, memoryManager.Type, writer, regAlloc, encoding);
++                        }
+                     }
+                     else if (instInfo.Name.IsSystem)
+                     {
+diff --git a/src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/Decoder.cs b/src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/Decoder.cs
+index 931c738..7366c3c 100644
+--- a/src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/Decoder.cs
++++ b/src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/Decoder.cs
+@@ -310,7 +310,7 @@ namespace Ryujinx.Cpu.LightningJit.Arm64.Target.Arm64
+                 fpSimdUseMask |= instFpSimdReadMask | instFpSimdWriteMask;
+                 pStateUseMask |= instPStateReadMask | instPStateWriteMask;
+ 
+-                if (name.IsSystemOrCall && !hasHostCall)
++                if ((name.IsSystemOrCall || (name == InstName.Sys && InstEmitSystem.IsInstructionCacheInvalidate(encoding))) && !hasHostCall)
+                 {
+                     hasHostCall = name.IsCall || InstEmitSystem.NeedsCall(encoding);
+                 }
+diff --git a/src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/InstEmitSystem.cs b/src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/InstEmitSystem.cs
+index 1bd69bc..d173769 100644
+--- a/src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/InstEmitSystem.cs
++++ b/src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/InstEmitSystem.cs
+@@ -14,6 +14,37 @@ namespace Ryujinx.Cpu.LightningJit.Arm64.Target.Arm64
+         private delegate void SoftwareInterruptHandler(ulong address, int imm);
+         private delegate ulong Get64();
+         private delegate bool GetBool();
++        private delegate void InvalidateCacheLineHandler(ulong address);
++
++        // IC IVAU uses a guest virtual address, not a host JIT address.
++        public static bool IsInstructionCacheInvalidate(uint encoding)
++        {
++            return (encoding & ~0x1fu) == 0xd50b7520u;
++        }
++
++        public static void RewriteInstructionCacheInvalidate(
++            CodeWriter writer, RegisterAllocator regAlloc, uint encoding, int spillBaseOffset)
++        {
++            Assembler asm = new(writer);
++            int rt = RegisterUtils.ExtractRt(encoding);
++            // WriteSpill may use its scratch register to preserve NZCV. It must not
++            // overwrite the cache address before it is copied into ABI argument X0.
++            int scratch = rt == 1 ? 2 : 1;
++            WriteSpill(ref asm, regAlloc, 0u, spillBaseOffset, scratch);
++
++            if (rt == RegisterUtils.ZrIndex)
++            {
++                asm.Mov(Register(0), 0UL);
++            }
++            else if (rt != 0)
++            {
++                asm.Mov(Register(0), Register(rt));
++            }
++
++            asm.Mov(Register(scratch), (ulong)Marshal.GetFunctionPointerForDelegate<InvalidateCacheLineHandler>(NativeInterface.InvalidateCacheLine));
++            asm.Blr(Register(scratch));
++            WriteFill(ref asm, regAlloc, 0u, spillBaseOffset, scratch);
++        }
+ 
+         public static void RewriteInstruction(
+             CodeWriter writer,
+@@ -111,6 +142,11 @@ namespace Ryujinx.Cpu.LightningJit.Arm64.Target.Arm64
+ 
+         public static bool NeedsCall(uint encoding)
+         {
++            if (IsInstructionCacheInvalidate(encoding))
++            {
++                return true;
++            }
++
+             if ((encoding & ~(0xffffu << 5)) == 0xd4000001u) // svc #0
+             {
+                 return true;
+diff --git a/src/Ryujinx.Cpu/LightningJit/NativeInterface.cs b/src/Ryujinx.Cpu/LightningJit/NativeInterface.cs
+index 5f243c0..ce03138 100644
+--- a/src/Ryujinx.Cpu/LightningJit/NativeInterface.cs
++++ b/src/Ryujinx.Cpu/LightningJit/NativeInterface.cs
+@@ -68,7 +68,7 @@ namespace Ryujinx.Cpu.LightningJit
+ 
+         public static void InvalidateCacheLine(ulong address)
+         {
+-            Context.Translator.InvalidateJitCacheRegion(address, DczSizeInBytes);
++            Context.Translator.InvalidateJitCacheRegion(address & ~((ulong)DczSizeInBytes - 1), DczSizeInBytes);
+         }
+ 
+         public static bool CheckSynchronization()
